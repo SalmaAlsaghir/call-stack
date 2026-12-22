@@ -39,7 +39,7 @@ it is one file. open `index.html`.
 ## roadmap
 
 - [x] room 1: reentrancy
-- [ ] room 2: flash loan key
+- [x] room 2: flash loan and price manipulation
 - [ ] room 3: auditor mode, defend the same rooms
 
 ---
