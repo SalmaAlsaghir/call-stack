@@ -27,7 +27,7 @@ details{margin-top:18px;text-align:left;color:#a79db8}
 <main>
  <h1>call stack ✦</h1>
  <p id="goal"></p>
- <div class="rooms"><button type="button" data-r="1">room 1</button><button type="button" data-r="2">room 2</button></div>
+ <div class="rooms"><button type="button" data-r="1">room 1</button><button type="button" data-r="2">room 2</button><button type="button" data-r="3">room 3</button></div>
  <div class="hud">
   <span><em id="l1"></em><b id="vault"></b></span><span><em id="l2"></em><b id="ledger"></b></span>
   <span><em id="l3"></em><b id="depth"></b></span><span>gas<b id="gas"></b></span>
@@ -41,6 +41,7 @@ details{margin-top:18px;text-align:left;color:#a79db8}
  <button id="reset" type="button">new transaction</button>
  <details><summary>how it works</summary>
   <p><b>room 2:</b> borrow from the lender, trade in a pool, post your tokens at the market, repay 101 and leave through the green exit. the market reads its price from one pool only.</p>
+  <p><b>room 3:</b> walk onto one patch tile, then onto the red run tile. a good patch stops the attacker and still pays the honest user.</p>
   <p>step on the purple pad to withdraw. once paid, the pink door calls back in: a new copy of you starts while the old one waits and blocks that tile. the green ledger ends your current copy and writes your balance to 0. arrows or WASD also work.</p>
  </details>
 </main>
@@ -63,6 +64,21 @@ const map2=["#########",
             "#B.....M#",
             "#S..#..E#",
             "#########"];
+// room 3: patches L, G, H, T and the run tile R. V is the vault
+const map3=["#########",
+            "#L.T#..G#",
+            "#...#...#",
+            "#.#...#.#",
+            "#H..V...#",
+            "#S..#..R#",
+            "#########"];
+const patches={
+  L:{name:"update the ledger before sending",ok:true},
+  H:{name:"one shared guard on withdraw() and transfer()",ok:true},
+  G:{name:"guard on withdraw() only"},
+  T:{name:"require(msg.sender == tx.origin)"}
+};
+let patch=null, bot=null, timers=[];
 let room=1, GAS=90;
 let cash=0, tokens=0, price=10, debt=0;
 const cv=document.getElementById("c"), g=cv.getContext("2d");
@@ -80,18 +96,20 @@ let stack, vault, ledger, gas, over, coins=[], trail=[], rewind=null;
 
 // reset everything, like a fresh transaction
 function reset(msg){
+  timers.forEach(clearTimeout); timers=[]; patch=null; bot=null;
   stack=[{x:start.x,y:start.y,paid:false,dx:start.x,dy:start.y}];
   vault=30; ledger=10; gas=GAS; over=false; coins=[]; trail=[]; rewind=null;
   cash=0; tokens=0; price=10; debt=0;
+  if(room===3){vault=30;cash=0;price=0;say("you are the auditor now. pick a patch tile, then run it ♡");return}
   say(msg||(room===1?"walk to the purple pad to withdraw.":"you own nothing. someone here lends without asking questions (¬‿¬)"));
 }
 const say=t=>$("say").textContent=t;
 const me=()=>stack[stack.length-1];
 
 function setRoom(n){
-  room=n; map=n===1?map1:map2; start=find("S"); GAS=n===1?90:45;
-  $("goal").textContent=n===1?"room 1: the vault owes you 10. leave with all 30.":"room 2: start with 0. end the transaction richer.";
-  ["vault","your ledger","depth"].forEach((t,i)=>$("l"+(i+1)).textContent=n===1?t:["your ETH","oracle price","tokens"][i]);
+  room=n; map=[map1,map2,map3][n-1]; start=find("S"); GAS=[90,45,60][n-1];
+  $("goal").textContent=["room 1: the vault owes you 10. leave with all 30.","room 2: start with 0. end the transaction richer.","room 3: you made the vault. now defend it."][n-1];
+  ["vault","your ledger","depth"].forEach((t,i)=>$("l"+(i+1)).textContent=n===1?t:(n===2?["your ETH","oracle price","tokens"]:["vault","thief got","user got"])[i]);
   document.querySelectorAll("[data-r]").forEach(b=>b.classList.toggle("on",+b.dataset.r===n));
   reset();
 }
@@ -121,12 +139,48 @@ function room2(tile,x,y){
   }
 }
 
+function room3(tile){
+  if(patches[tile]){patch=tile;buzz(30);say("installed: "+patches[tile].name+". now step on the red run tile.")}
+  if(tile==="R"){
+    if(!patch)return say("the vault is still unpatched. pick a patch first.");
+    runAttack(patches[patch]);
+  }
+}
+// replay the attacker, then the honest user, against the chosen patch
+function runAttack(fix){
+  over=true;vault=30;cash=0;price=0;
+  const at=find("V"), steps=[];
+  const go=(x,y,text,change,color)=>steps.push({x,y,text,change,color});
+  const red="#ef4444", green="#34d399";
+  if(patch==="T"){
+    go(at.x-1,at.y,"the thief calls from a contract. tx.origin check blocks it.",null,red);
+    go(at.x+1,at.y,"the honest user has a smart wallet. also blocked (╥﹏╥)",null,green);
+  }else{
+    go(at.x-1,at.y,"thief withdraws. 10 leaves the vault.",()=>{vault-=10;cash+=10},red);
+    if(patch==="L"){
+      go(at.x-1,at.y,"thief reenters. ledger already says 0. rejected.",null,red);
+    }else if(patch==="H"){
+      go(at.x-1,at.y,"thief tries transfer() mid call. the shared guard says no.",null,red);
+    }else{
+      go(at.x-1,at.y,"withdraw() is locked, so the thief calls transfer() mid call.",null,red);
+      go(at.x,at.y-1,"the balance moves to a second account before it hits 0.",null,red);
+      go(at.x-1,at.y,"second account withdraws later. 10 more gone.",()=>{vault-=10;cash+=10},red);
+    }
+    go(at.x+1,at.y,"the honest user withdraws their 10.",()=>{vault-=10;price+=10},green);
+  }
+  steps.forEach((st,i)=>timers.push(setTimeout(()=>{bot=st;if(st.change)st.change();say(st.text);buzz(20)},i*1500)));
+  timers.push(setTimeout(()=>{
+    if(fix.ok){buzz([80,50,160]);burst(at.x,at.y);say("★ secured. thief got only what they owned, the user got paid. tap new transaction to try another patch.")}
+    else{buzz([60,40,120]);say((patch==="T"?"✗ you locked out a real user.":"✗ cross-function reentrancy got through.")+" tap new transaction and try again.")}
+  },steps.length*1500));
+}
+
 // any failed check undoes the whole transaction, with a rewind replay
 function revert(why){
   over=true; buzz([60,40,60,40,120]);
   say("REVERTED: "+why+" everything rewinds ↺");
   rewind={path:trail.slice().reverse(),i:0};
-  setTimeout(()=>reset("that transaction never happened. try again."),calm?900:1700);
+  timers.push(setTimeout(()=>reset("that transaction never happened. try again."),calm?900:1700));
 }
 
 // ===== movement and rules =====
@@ -145,6 +199,7 @@ function move(dx,dy){
     return;
   }
   p.x=x; p.y=y;
+  if(room===3){room3(tile);if(gas<=0&&!over)revert("out of gas.");return}
   if(room===2){room2(tile,x,y);if(gas<=0&&!over)revert("out of gas.");return}
 
   // ledger: this copy returns, balance is written to zero
@@ -176,10 +231,10 @@ function box(x,y,w,h,r,c){g.fillStyle=c;g.beginPath();g.roundRect(x,y,w,h,r);g.f
 function dot(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
 
 // original chibi: black bob hair, purple hoodie
-function girl(px,py,t,ghost){
+function girl(px,py,t,ghost,hoodie="#c084fc"){
   const b=ghost||calm?0:Math.sin(t/220)*1.8;
   g.save();g.globalAlpha=ghost?.45:1;g.translate(px+24,py+24+b);
-  box(-11,3,22,17,8,ghost?"#6b5b86":"#c084fc");          // hoodie
+  box(-11,3,22,17,8,ghost?"#6b5b86":hoodie);          // hoodie
   box(-7,18,5,5,2,"#f4effb");box(2,18,5,5,2,"#f4effb");   // shoes
   box(-17,-22,34,30,14,"#1c1526");                        // hair back
   box(-13,-16,26,22,10,"#f2c9a8");                        // face
@@ -196,8 +251,8 @@ function draw(t){
     const X=x*T,Y=y*T;
     box(X,Y,T,T,0,ch==="#"?"#2b2438":(x+y)%2?"#100d16":"#14101c");
     if(ch==="#")box(X+4,Y+4,40,40,6,"#3a3150");
-    const look={F:["#2563eb","$"],A:["#0e7490","≋"],B:["#0e7490","~"],M:["#b45309","♜"]}[ch];
-    if(look){box(X+5,Y+5,38,38,10,look[0]);label(look[1],X,Y)}
+    const look={F:["#2563eb","$"],A:["#0e7490","≋"],B:["#0e7490","~"],M:["#b45309","♜"],L:["#7e22ce","1"],H:["#7e22ce","2"],G:["#7e22ce","3"],T:["#7e22ce","4"],V:["#a16207","Ξ"],R:["#b91c1c","▶"]}[ch];
+    if(look){if(ch===patch)box(X+1,Y+1,46,46,13,"#f4effb");box(X+5,Y+5,38,38,10,look[0]);label(look[1],X,Y)}
     if(ch==="P"){box(X+5,Y+5,38,38,10,"#7e22ce");label("Ξ",X,Y)}
     if(ch==="D"){box(X+8,Y+3,32,42,14,me()?.paid?"#e879f9":"#5b2a63");label("↻",X,Y)}
     if(ch==="E"){box(X+5,Y+5,38,38,10,room===2||me()?.paid?"#34d399":"#1f5c48");label("✓",X,Y)}
@@ -212,9 +267,10 @@ function draw(t){
     girl(p.dx*T,p.dy*T,t,waiting);
     if(waiting){g.fillStyle="#fff";g.font="bold 16px system-ui";g.fillText("…",p.dx*T+30,p.dy*T+12)}
   });
+  if(bot)girl(bot.x*T,bot.y*T,t,false,bot.color);
   coins=coins.filter(c=>c.life-->0);
   coins.forEach(c=>{c.x+=c.vx;c.y+=c.vy;c.vy+=.18;dot(c.x,c.y,5,"#fde68a")});
-  $("vault").textContent=room===1?vault:cash;$("ledger").textContent=room===1?ledger:price;$("depth").textContent=room===1?stack.length:tokens;$("gas").textContent=gas;
+  $("vault").textContent=room===2?cash:vault;$("ledger").textContent=[ledger,price,cash][room-1];$("depth").textContent=[stack.length,tokens,price][room-1];$("gas").textContent=gas;
   requestAnimationFrame(draw);
 }
 function label(s,X,Y){g.fillStyle="#fff";g.font="bold 22px system-ui";g.textAlign="center";g.fillText(s,X+24,Y+32);g.textAlign="start"}
@@ -228,7 +284,7 @@ cv.onpointerdown=e=>{sx=e.clientX;sy=e.clientY};
 cv.onpointerup=e=>{const x=e.clientX-sx,y=e.clientY-sy;if(Math.max(Math.abs(x),Math.abs(y))<20)return;
   Math.abs(x)>Math.abs(y)?move(Math.sign(x),0):move(0,Math.sign(y))};
 document.querySelectorAll("[data-r]").forEach(b=>b.onclick=()=>setRoom(+b.dataset.r));
-$("reset").onclick=()=>{if(!over)reset()};
+$("reset").onclick=()=>reset();
 setRoom(1);requestAnimationFrame(draw);
 </script>
 </body>

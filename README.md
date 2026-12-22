@@ -40,7 +40,7 @@ it is one file. open `index.html`.
 
 - [x] room 1: reentrancy
 - [x] room 2: flash loan and price manipulation
-- [ ] room 3: auditor mode, defend the same rooms
+- [x] room 3: auditor mode, patch the vault
 
 ---
 
