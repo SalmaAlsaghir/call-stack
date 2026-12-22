@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Call Stack</title>
+<style>
+/* ===== theme ===== */
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#07060a;color:#f4effb;font:15px/1.5 system-ui,sans-serif;color-scheme:dark}
+main{max-width:520px;margin:0 auto;padding:16px 14px 40px;text-align:center}
+h1{font-size:34px;color:#c084fc;text-shadow:3px 3px 0 #3b1d5c}
+.hud{display:flex;justify-content:space-between;gap:6px;margin:10px 0;font-size:13px}
+.hud span{flex:1;border:2px solid #2b2438;border-radius:10px;padding:5px}
+.hud b{display:block;font-size:19px;color:#e879f9}
+canvas{width:100%;border:3px solid #f4effb;border-radius:8px;box-shadow:6px 6px 0 #c084fc;touch-action:none}
+#say{min-height:3em;margin:12px 0;font-weight:600}
+.pad{display:grid;grid-template-columns:repeat(3,64px);gap:6px;justify-content:center;user-select:none}
+button{font:700 20px system-ui;color:#f4effb;background:#100d16;border:2px solid #c084fc;border-radius:14px;height:52px;cursor:pointer;touch-action:manipulation}
+button:active{background:#c084fc;color:#07060a}
+#reset{margin-top:12px;padding:0 20px;height:40px;font-size:14px}
+details{margin-top:18px;text-align:left;color:#a79db8}
+</style>
+</head>
+<body>
+<main>
+ <h1>call stack ✦</h1>
+ <p>room 1: the vault owes you 10. leave with all 30.</p>
+ <div class="hud">
+  <span>vault<b id="vault"></b></span><span>your ledger<b id="ledger"></b></span>
+  <span>depth<b id="depth"></b></span><span>gas<b id="gas"></b></span>
+ </div>
+ <canvas id="c" width="432" height="336" aria-label="game room"></canvas>
+ <p id="say" role="status"></p>
+ <div class="pad">
+  <i></i><button data-d="0,-1" aria-label="up">▲</button><i></i>
+  <button data-d="-1,0" aria-label="left">◀</button><button data-d="0,1" aria-label="down">▼</button><button data-d="1,0" aria-label="right">▶</button>
+ </div>
+ <button id="reset" type="button">new transaction</button>
+ <details><summary>how it works</summary>
+  <p>step on the purple pad to withdraw. once paid, the pink door calls back in: a new copy of you starts while the old one waits and blocks that tile. the green ledger ends your current copy and writes your balance to 0. arrows or WASD also work.</p>
+ </details>
+</main>
+
+<script>
+// ===== room layout: # wall, S start, D call door, P withdraw pad, E ledger exit =====
+const map=["#########",
+           "#S..#..D#",
+           "#...#...#",
+           "#.#...#.#",
+           "#.......#",
+           "#E..#..P#",
+           "#########"];
+const T=48, GAS=90;
+const cv=document.getElementById("c"), g=cv.getContext("2d");
+const $=id=>document.getElementById(id);
+const calm=matchMedia("(prefers-reduced-motion: reduce)").matches;
+const buzz=p=>{try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
+
+// find a letter in the map
+function find(ch){for(let y=0;y<map.length;y++){const x=map[y].indexOf(ch);if(x>=0)return{x,y}}}
+const start=find("S");
+
+// ===== game state =====
+let stack, vault, ledger, gas, over, coins=[], trail=[], rewind=null;
+
+// reset everything, like a fresh transaction
+function reset(msg){
+  stack=[{x:start.x,y:start.y,paid:false,dx:start.x,dy:start.y}];
+  vault=30; ledger=10; gas=GAS; over=false; coins=[]; trail=[]; rewind=null;
+  say(msg||"walk to the purple pad to withdraw.");
+}
+const say=t=>$("say").textContent=t;
+const me=()=>stack[stack.length-1];
+
+// any failed check undoes the whole transaction, with a rewind replay
+function revert(why){
+  over=true; buzz([60,40,60,40,120]);
+  say("REVERTED: "+why+" everything rewinds ↺");
+  rewind={path:trail.slice().reverse(),i:0};
+  setTimeout(()=>reset("that transaction never happened. try again."),calm?900:1700);
+}
+
+// ===== movement and rules =====
+function move(dx,dy){
+  if(over)return;
+  const p=me(), x=p.x+dx, y=p.y+dy, tile=map[y][x];
+  if(tile==="#"||stack.some(o=>o!==p&&o.x===x&&o.y===y)){buzz(15);return}
+  if((tile==="D"||tile==="E")&&!p.paid){say("locked. this copy has to withdraw first.");buzz(30);return}
+  if(gas<=0)return revert("out of gas.");
+  gas--; trail.push({x:p.x,y:p.y});
+
+  // call door: freeze this copy where it stands and start a new one
+  if(tile==="D"){
+    stack.push({x:start.x,y:start.y,paid:false,dx:start.x,dy:start.y});
+    buzz([20,30,20]); say("reentered! the ledger still says "+ledger+". it has no idea.");
+    return;
+  }
+  p.x=x; p.y=y;
+
+  // ledger: this copy returns, balance is written to zero
+  if(tile==="E"){
+    stack.pop(); ledger=0; buzz(50);
+    if(stack.length){say("copy returned. the one before you wakes up, get it to the ledger.");return}
+    if(vault===0){over=true;buzz([80,50,160]);say("★ drained 30 with a balance of 10. that is reentrancy. room 2 is coming.");burst(x,y)}
+    else revert("you left "+vault+" behind, so this run does not count.");
+    return;
+  }
+  // withdraw pad: check the ledger, then send before updating
+  if(tile==="P"&&!p.paid){
+    if(ledger<10)return revert("require(balance >= 10) failed.");
+    if(vault<10)return revert("the vault is empty, the transfer failed.");
+    vault-=10; p.paid=true; buzz(70); burst(x,y);
+    say(vault?"+10! you got paid BEFORE the ledger changed. pink door or green ledger?":"+10! vault empty. now every copy has to reach the green ledger.");
+  }
+  if(gas<=0)revert("out of gas.");
+}
+
+// coin burst from a tile
+function burst(x,y){
+  if(calm)return;
+  for(let k=0;k<12;k++)coins.push({x:x*T+24,y:y*T+24,vx:Math.cos(k/12*6.28)*3,vy:Math.sin(k/12*6.28)*3-2,life:40});
+}
+
+// ===== drawing =====
+function box(x,y,w,h,r,c){g.fillStyle=c;g.beginPath();g.roundRect(x,y,w,h,r);g.fill()}
+function dot(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+
+// original chibi: black bob hair, purple hoodie
+function girl(px,py,t,ghost){
+  const b=ghost||calm?0:Math.sin(t/220)*1.8;
+  g.save();g.globalAlpha=ghost?.45:1;g.translate(px+24,py+24+b);
+  box(-11,3,22,17,8,ghost?"#6b5b86":"#c084fc");          // hoodie
+  box(-7,18,5,5,2,"#f4effb");box(2,18,5,5,2,"#f4effb");   // shoes
+  box(-17,-22,34,30,14,"#1c1526");                        // hair back
+  box(-13,-16,26,22,10,"#f2c9a8");                        // face
+  box(-15,-21,30,11,8,"#1c1526");                         // bangs
+  dot(-6,-4,3,"#07060a");dot(6,-4,3,"#07060a");dot(-5,-5,1,"#fff");dot(7,-5,1,"#fff");
+  dot(-9,1,2,"#f08bb4");dot(9,1,2,"#f08bb4");             // blush
+  box(8,-20,7,5,2,"#e879f9");                             // hair clip
+  g.restore();
+}
+
+function draw(t){
+  g.clearRect(0,0,432,336);
+  map.forEach((row,y)=>[...row].forEach((ch,x)=>{
+    const X=x*T,Y=y*T;
+    box(X,Y,T,T,0,ch==="#"?"#2b2438":(x+y)%2?"#100d16":"#14101c");
+    if(ch==="#")box(X+4,Y+4,40,40,6,"#3a3150");
+    if(ch==="P"){box(X+5,Y+5,38,38,10,"#7e22ce");label("Ξ",X,Y)}
+    if(ch==="D"){box(X+8,Y+3,32,42,14,me()?.paid?"#e879f9":"#5b2a63");label("↻",X,Y)}
+    if(ch==="E"){box(X+5,Y+5,38,38,10,me()?.paid?"#34d399":"#1f5c48");label("✓",X,Y)}
+  }));
+  if(rewind){
+    const s=rewind.path[Math.min(rewind.path.length-1,Math.floor(rewind.i+=.8))]||start;
+    girl(s.x*T,s.y*T,t,false);box(0,0,432,336,0,"#c084fc33");
+  }else stack.forEach((p,i)=>{
+    // glide toward the logical tile
+    p.dx+=(p.x-p.dx)*(calm?1:.35);p.dy+=(p.y-p.dy)*(calm?1:.35);
+    const waiting=i<stack.length-1;
+    girl(p.dx*T,p.dy*T,t,waiting);
+    if(waiting){g.fillStyle="#fff";g.font="bold 16px system-ui";g.fillText("…",p.dx*T+30,p.dy*T+12)}
+  });
+  coins=coins.filter(c=>c.life-->0);
+  coins.forEach(c=>{c.x+=c.vx;c.y+=c.vy;c.vy+=.18;dot(c.x,c.y,5,"#fde68a")});
+  $("vault").textContent=vault;$("ledger").textContent=ledger;$("depth").textContent=stack.length;$("gas").textContent=gas;
+  requestAnimationFrame(draw);
+}
+function label(s,X,Y){g.fillStyle="#fff";g.font="bold 22px system-ui";g.textAlign="center";g.fillText(s,X+24,Y+32);g.textAlign="start"}
+
+// ===== controls =====
+const keys={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0],w:[0,-1],s:[0,1],a:[-1,0],d:[1,0]};
+addEventListener("keydown",e=>{const k=keys[e.key]||keys[e.key.toLowerCase()];if(k){e.preventDefault();move(...k)}});
+document.querySelectorAll("[data-d]").forEach(b=>b.onclick=()=>move(...b.dataset.d.split(",").map(Number)));
+let sx,sy;
+cv.onpointerdown=e=>{sx=e.clientX;sy=e.clientY};
+cv.onpointerup=e=>{const x=e.clientX-sx,y=e.clientY-sy;if(Math.max(Math.abs(x),Math.abs(y))<20)return;
+  Math.abs(x)>Math.abs(y)?move(Math.sign(x),0):move(0,Math.sign(y))};
+$("reset").onclick=()=>{if(!over)reset()};
+reset();requestAnimationFrame(draw);
+</script>
+</body>
+</html>
